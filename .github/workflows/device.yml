@@ -8,7 +8,7 @@ permissions:
 jobs:
   install:
     runs-on: ubuntu-latest
-    timeout-minutes: 28
+    timeout-minutes: 38
     steps:
       - name: Verify public Android release
         env:
@@ -24,7 +24,7 @@ jobs:
           echo "$sha  Yejun-Story.apk" | sha256sum -c -
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose Yejun-Story.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging Yejun-Story.apk | grep -E 'package:|launchable-activity|native-code|sdkVersion'
-      - name: Boot Android 11 and install original APK
+      - name: Boot Android 11 and install released APK
         run: |
           set -eu
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -59,7 +59,7 @@ jobs:
           adb shell wm size 540x960
           adb shell wm density 200
           timeout 180 adb install -t Yejun-Story.apk
-          adb shell pm path io.github.daebak84byte.pigustory
+          adb shell pm path io.github.daebak84byte.pigustory.patch1
       - name: Launch, touch, persist, background and reinstall
         run: |
           set -eu
@@ -67,14 +67,14 @@ jobs:
           cat > exercise.py <<'PY'
           import subprocess as s,time,io
           from PIL import Image,ImageChops,ImageStat
-          app='io.github.daebak84byte.pigustory'
-          def adb(*args):return s.check_output(['adb',*map(str,args)],timeout=40)
+          app='io.github.daebak84byte.pigustory.patch1'
+          def adb(*args):return s.check_output(['adb',*map(str,args)],timeout=120)
           def sh(*args):return adb('shell',*args).decode().strip()
           def launch():
               print(sh('monkey','-p',app,'-c','android.intent.category.LAUNCHER','1'))
-              time.sleep(35)
+              time.sleep(55)
           def shot(name):
-              time.sleep(3)
+              time.sleep(5)
               im=Image.open(io.BytesIO(adb('exec-out','screencap','-p'))).convert('RGB')
               im.save('evidence/'+name+'.png')
               print(name,im.size,ImageStat.Stat(im).mean,sh('pidof',app))
@@ -87,15 +87,17 @@ jobs:
           a=shot('title')
           z=min(a.width/1280,a.height/720)
           def tap(x,y):
-              sh('input','tap',int((a.width-1280*z)/2+x*z),int((a.height-720*z)/2+y*z));time.sleep(2.1)
+              sh('input','tap',int((a.width-1280*z)/2+x*z),int((a.height-720*z)/2+y*z));time.sleep(4)
           tap(997,475);i=shot('intro');change(a,i)
           for _ in range(7):tap(1100,657)
           m=shot('map');change(m,i)
           tap(451,177);b=shot('brief');change(b,m)
           tap(804,543);g=shot('game');change(g,b)
           tap(993,646);shot('throw')
+          sh('input','keyevent','4');back=shot('back');change(g,back)
+          sh('input','keyevent','4');shot('unpause')
           sh('input','keyevent','3');time.sleep(2);launch();pause=shot('resume');change(g,pause)
-          print('save',sh('run-as',app,'find','files','-name','king_hand_2.cfg'))
+          files=sh('run-as',app,'find','files','-name','king_hand_2.cfg');print('save',files);assert files
           sh('am','force-stop',app);launch();shot('cold');tap(997,475);saved=shot('restored')
           diff=sum(ImageStat.Stat(ImageChops.difference(m,saved)).mean);print('restore diff',diff);assert diff<15
           print(adb('install','-r','-t','Yejun-Story.apk'))
