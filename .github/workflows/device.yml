@@ -45,7 +45,7 @@ jobs:
           fi
           "$ANDROID_HOME/emulator/emulator" -list-avds
           adb start-server
-          "$ANDROID_HOME/emulator/emulator" -accel off -avd game -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader -cores 2 -memory 3072 -skin 360x640 -feature -Vulkan -camera-back none -camera-front none > emu.log 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -accel off -avd game -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader -cores 4 -memory 3072 -skin 360x640 -feature -Vulkan -camera-back none -camera-front none > emu.log 2>&1 &
           pid=$!
           for i in {1..240}; do
             if ! kill -0 "$pid"; then tail -50 emu.log; exit 1; fi
@@ -54,18 +54,23 @@ jobs:
             if [ "$i" -gt 239 ];then tail -50 emu.log; exit 1; fi
             sleep 3
           done
-          adb shell input keyevent 82
+          sleep 45
           adb shell getprop ro.product.cpu.abilist
           adb shell getprop ro.build.version.release
-          adb shell wm size 360x640
-          adb shell wm density 140
-          sleep 30
+          for i in {1..24}; do
+            if timeout 15 adb shell pm path android | grep -q package; then break; fi
+            sleep 5
+          done
           timeout 180 adb push Yejun-Story.apk /data/local/tmp/story.apk
-          timeout 480 adb shell pm install -t -r /data/local/tmp/story.apk
+          for i in 1 2 3; do
+            if timeout 300 adb shell pm install -t -r /data/local/tmp/story.apk; then break; fi
+            sleep 30
+          done
           adb shell pm path io.github.daebak84byte.pigustory.patch1
       - name: Launch, touch, persist, background and reinstall
         run: |
           set -eu
+          adb shell input keyevent 82 || true
           mkdir -p evidence
           cat > exercise.py <<'PY'
           import subprocess as s,time,io
