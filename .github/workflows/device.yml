@@ -31,9 +31,17 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "Using software emulation"
           pip install -q pillow
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           image='system-images;android-30;google_apis;x86_64'
           sdkmanager 'emulator' 'platform-tools' "$image" >/tmp/sdklog
           echo no | avdmanager create avd -n game -k "$image" --device 'pixel_2'
+          ls -la "$ANDROID_AVD_HOME"
+          find "$HOME" -name game.ini 2>/dev/null || true
+          if ! test -f "$ANDROID_AVD_HOME/game.ini"; then
+            export ANDROID_AVD_HOME=$(dirname "$(find "$HOME" -name game.ini -print -quit)")
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds
           adb start-server
           "$ANDROID_HOME/emulator/emulator" -accel off -avd game -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader -cores 4 -memory 2048 -skin 540x960 -camera-back none -camera-front none > emu.log 2>&1 &
           pid=$!
@@ -100,6 +108,7 @@ jobs:
         if: always()
         run: |
           mkdir -p evidence
+          if ! adb get-state 2>/dev/null; then exit 0; fi
           timeout 12 adb logcat -b crash -d | tail -60 || true
           timeout 12 adb logcat -d | grep -Ei 'godot|FATAL EXCEPTION|Fatal signal|ANR in ' > evidence/game.log || true
           tail -20 evidence/game.log
