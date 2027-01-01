@@ -31,6 +31,7 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "Using software emulation"
           pip install -q pillow
+          export ANDROID_I_WANT_MY_TCG=yes
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           image='system-images;android-30;google_apis;x86_64'
@@ -43,7 +44,7 @@ jobs:
           fi
           "$ANDROID_HOME/emulator/emulator" -list-avds
           adb start-server
-          "$ANDROID_HOME/emulator/emulator" -accel off -avd game -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader -cores 4 -memory 2048 -skin 540x960 -camera-back none -camera-front none > emu.log 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -accel off -avd game -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader -cores 4 -memory 2048 -skin 540x960 -feature -Vulkan -camera-back none -camera-front none > emu.log 2>&1 &
           pid=$!
           for i in {1..240}; do
             if ! kill -0 "$pid"; then tail -50 emu.log; exit 1; fi
@@ -55,11 +56,9 @@ jobs:
           adb shell input keyevent 82
           adb shell getprop ro.product.cpu.abilist
           adb shell getprop ro.build.version.release
-          adb shell wm size 720x1280
-          adb shell wm density 280
-          adb shell wm size reset
-          adb shell wm size 720x1280
-          timeout 100 adb install -t Yejun-Story.apk
+          adb shell wm size 540x960
+          adb shell wm density 200
+          timeout 180 adb install -t Yejun-Story.apk
           adb shell pm path io.github.daebak84byte.pigustory
       - name: Launch, touch, persist, background and reinstall
         run: |
@@ -73,7 +72,7 @@ jobs:
           def sh(*args):return adb('shell',*args).decode().strip()
           def launch():
               print(sh('monkey','-p',app,'-c','android.intent.category.LAUNCHER','1'))
-              time.sleep(24)
+              time.sleep(35)
           def shot(name):
               time.sleep(3)
               im=Image.open(io.BytesIO(adb('exec-out','screencap','-p'))).convert('RGB')
@@ -88,7 +87,7 @@ jobs:
           a=shot('title')
           z=min(a.width/1280,a.height/720)
           def tap(x,y):
-              sh('input','tap',int((a.width-1280*z)/2+x*z),int((a.height-720*z)/2+y*z));time.sleep(1.4)
+              sh('input','tap',int((a.width-1280*z)/2+x*z),int((a.height-720*z)/2+y*z));time.sleep(2.1)
           tap(997,475);i=shot('intro');change(a,i)
           for _ in range(7):tap(1100,657)
           m=shot('map');change(m,i)
