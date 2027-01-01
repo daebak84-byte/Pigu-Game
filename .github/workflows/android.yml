@@ -1,0 +1,98 @@
+name: Android APK
+on:
+  push:
+    paths: ['.github/workflows/android.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Package offline game and verify signature
+        run: |
+          set -euo pipefail
+          SDK="$ANDROID_HOME/platforms/android-35/android.jar"
+          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          if ! test -f "$SDK" || ! command -v d8; then
+            sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          fi
+          mkdir -p assets classes res/drawable
+          cp index.html assets/
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.daebak84byte.pigu" android:versionCode="1" android:versionName="1.0">
+            <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+            <application android:label="가족 피구" android:icon="@drawable/ball" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+              <activity android:name=".Game" android:exported="true" android:screenOrientation="sensorLandscape" android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > res/drawable/ball.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#13214C" android:pathData="M0,0H108V108H0Z"/>
+            <path android:fillColor="#FF9124" android:pathData="M24,54a30,30 0,1 0,60 0a30,30 0,1 0,-60 0"/>
+            <path android:fillColor="#FFEA57" android:pathData="M25,49Q53,63 78,36Q60,13 36,30Q27,38 25,49Z"/>
+            <path android:fillColor="#FFFFFF" android:pathData="M63,27L38,57H52L43,81L71,48H55Z"/>
+          </vector>
+          EOF
+          cat > Game.java <<'EOF'
+          package io.github.daebak84byte.pigu;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.*;
+          public final class Game extends Activity {
+            WebView game;
+            public void onCreate(Bundle state) {
+              super.onCreate(state);
+              game = new WebView(this);
+              game.setBackgroundColor(0xff101938);
+              game.getSettings().setAllowFileAccess(false);
+              game.getSettings().setAllowContentAccess(false);
+              game.getSettings().setBlockNetworkLoads(true);
+              game.getSettings().setJavaScriptEnabled(true);
+              game.setWebViewClient(new WebViewClient() {
+                public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {return true;}
+              });
+              setContentView(game);
+              game.loadUrl("file:///android_asset/index.html");
+            }
+            public void onWindowFocusChanged(boolean focus) {
+              super.onWindowFocusChanged(focus);
+              if (focus) getWindow().getDecorView().setSystemUiVisibility(5894);
+            }
+            protected void onPause() {
+              game.evaluateJavascript("if(typeof state!='undefined' && state==='play') pause()",null);
+              game.onPause(); super.onPause();
+            }
+            protected void onResume() {super.onResume(); game.onResume();}
+          }
+          EOF
+          javac -source 8 -target 8 -bootclasspath "$SDK" -d classes Game.java
+          d8 --lib "$SDK" --min-api 26 --output . classes/io/github/daebak84byte/pigu/*.class
+          aapt2 compile --dir res -o res.zip
+          aapt2 link -I "$SDK" --manifest AndroidManifest.xml -A assets -o base.apk res.zip
+          zip -q base.apk classes.dex
+          zipalign -f 4 base.apk aligned.apk
+          export PASS=$(openssl rand -hex 24)
+          keytool -genkeypair -keystore "$RUNNER_TEMP/game.p12" -storepass:env PASS -alias pigu -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Pigu Game Test'
+          apksigner sign --ks "$RUNNER_TEMP/game.p12" --ks-pass env:PASS --out Pigu-Game.apk aligned.apk
+          apksigner verify --verbose Pigu-Game.apk
+          unzip -p Pigu-Game.apk assets/index.html | cmp - index.html
+          unzip -t Pigu-Game.apk classes.dex
+          aapt dump badging Pigu-Game.apk | grep launchable-activity
+          sha256sum Pigu-Game.apk > SHA256SUMS.txt
+      - name: Publish test APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "android-1.0-$GITHUB_RUN_NUMBER" Pigu-Game.apk SHA256SUMS.txt --target "$GITHUB_SHA" --title '가족 피구 1.0 · Android' --notes 'Android 8.0 이상 · 최신 Android System WebView 권장. 가로 화면, 오프라인 지원. 테스트용 일회성 서명으로 새 빌드 설치 시 기존 앱을 삭제해야 합니다.'
