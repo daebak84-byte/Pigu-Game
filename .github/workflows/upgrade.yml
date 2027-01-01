@@ -17,7 +17,7 @@ jobs:
         run: |
           set -euo pipefail
           sed -i '/^\[preset\.1\]/,$d' export_presets.cfg
-          sed -i -e 's/^package\/unique_name=.*/package\/unique_name="io.github.daebak84byte.pigustory.upgradetest"/' -e 's/^architectures\/arm.*=true/\0/' -e '/^architectures\/arm/s/true/false/' -e 's/^package\/signed=.*/package\/signed=false/' export_presets.cfg
+          sed -i -e 's/^package\/unique_name=.*/package\/unique_name="io.github.daebak84byte.pigustory.upgradetest"/' -e '/^architectures\/arm/s/true/false/' -e 's/^package\/signed=.*/package\/signed=false/' export_presets.cfg
           (
           cd "$RUNNER_TEMP"
           base=https://github.com/godotengine/godot/releases/download/4.5.1-stable
@@ -58,11 +58,14 @@ jobs:
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           export ANDROID_I_WANT_MY_TCG=yes ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
           mkdir -p "$ANDROID_AVD_HOME"
-          image='system-images;android-30;google_apis;x86_64'
+          image='system-images;android-29;default;x86_64'
           sdkmanager 'emulator' 'platform-tools' "$image" > sdklog
           echo no | avdmanager create avd -n game -k "$image" --device 'pixel_2'
+          echo 'hw.lcd.width=640' >> "$ANDROID_AVD_HOME/game.avd/config.ini"
+          echo 'hw.lcd.height=360' >> "$ANDROID_AVD_HOME/game.avd/config.ini"
+          echo 'hw.lcd.density=160' >> "$ANDROID_AVD_HOME/game.avd/config.ini"
           adb start-server
-          "$ANDROID_HOME/emulator/emulator" -accel off -avd game -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader -cores 4 -memory 3072 -skin 360x640 -feature -Vulkan -camera-back none -camera-front none > emu.log 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -accel off -avd game -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader -cores 4 -memory 3072 -skin 640x360 -feature -Vulkan -camera-back none -camera-front none > emu.log 2>&1 &
           pid=$!
           for i in {1..240}; do
             if ! kill -0 "$pid"; then tail -20 emu.log; exit 1; fi
@@ -70,12 +73,18 @@ jobs:
             if [ "$i" -gt 239 ];then tail -20 emu.log; exit 1; fi
             sleep 4
           done
-          sleep 40
+          for i in {1..60}; do
+            if timeout 15 adb shell pm path android | grep -q package; then break; fi
+            sleep 4
+          done
           pkg=io.github.daebak84byte.pigustory.upgradetest
           printf '[run]\n\nstage=4\nseen=true\nquiet=true\n' > seed.cfg
           for n in 1 2; do
             timeout 180 adb push "v$n.apk" /data/local/tmp/qa.apk
-            timeout 400 adb shell pm install -t -r /data/local/tmp/qa.apk
+            for i in {1..4}; do
+              if timeout 180 adb shell pm install -t -r /data/local/tmp/qa.apk; then break; fi
+              sleep 15
+            done
             adb shell dumpsys package "$pkg" | grep "versionCode=$n "
             if [ "$n" = 1 ]; then
               adb shell run-as "$pkg" mkdir -p files
@@ -89,3 +98,46 @@ jobs:
             done
           done
           echo 'PASS Android in-place upgrade retained both files'
+          adb shell input keyevent 82 || true
+          adb shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg"
+          sleep 15
+          adb shell pidof "$pkg"
+          adb exec-out screencap -p > restored.png
+          adb shell am force-stop "$pkg"
+      - name: Install public 2.0.1 APK and launch offline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          gh release download story-2.0-2-1 -R "$GITHUB_REPOSITORY" -p Yejun-Story.apk
+          echo '7adb6cdd36b7fd1d510743690f136ddbc93e7675b977fad239351b839dfb1185  Yejun-Story.apk' | sha256sum -c -
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify Yejun-Story.apk
+          pkg=io.github.daebak84byte.pigustory.patch1
+          adb push Yejun-Story.apk /data/local/tmp/public.apk
+          adb shell pm install -t /data/local/tmp/public.apk
+          adb shell pm path "$pkg"
+          adb shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg"
+          sleep 20
+          adb shell pidof "$pkg"
+          adb exec-out screencap -p > title.png
+          adb shell input tap 498 237
+          sleep 5
+          adb exec-out screencap -p > intro.png
+          for i in {1..7}; do adb shell input tap 550 329; sleep 1; done
+          sleep 3
+          adb exec-out screencap -p > map.png
+          adb exec-out run-as "$pkg" cat files/king_hand_2.cfg > saved.cfg
+          grep 'seen=true' saved.cfg
+          adb shell am force-stop "$pkg"
+          adb shell pm install -r -t /data/local/tmp/public.apk
+          adb exec-out run-as "$pkg" cat files/king_hand_2.cfg > after.cfg
+          cmp saved.cfg after.cfg
+          echo 'PASS public release install, story navigation and reinstall'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Android-evidence
+          path: ${{ runner.temp }}/*.png
+          retention-days: 5
