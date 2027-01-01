@@ -8,7 +8,7 @@ permissions:
 jobs:
   install:
     runs-on: ubuntu-latest
-    timeout-minutes: 38
+    timeout-minutes: 45
     steps:
       - name: Verify public Android release
         env:
@@ -29,7 +29,8 @@ jobs:
           set -eu
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          echo "Using software emulation"
+          ls -l /dev/kvm || true
+          id
           pip install -q pillow
           export ANDROID_I_WANT_MY_TCG=yes
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
@@ -44,7 +45,7 @@ jobs:
           fi
           "$ANDROID_HOME/emulator/emulator" -list-avds
           adb start-server
-          "$ANDROID_HOME/emulator/emulator" -accel off -avd game -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader -cores 4 -memory 2048 -skin 540x960 -feature -Vulkan -camera-back none -camera-front none > emu.log 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -accel auto -avd game -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader -cores 2 -memory 3072 -skin 360x640 -feature -Vulkan -camera-back none -camera-front none > emu.log 2>&1 &
           pid=$!
           for i in {1..240}; do
             if ! kill -0 "$pid"; then tail -50 emu.log; exit 1; fi
@@ -56,9 +57,11 @@ jobs:
           adb shell input keyevent 82
           adb shell getprop ro.product.cpu.abilist
           adb shell getprop ro.build.version.release
-          adb shell wm size 540x960
-          adb shell wm density 200
-          timeout 180 adb install -t Yejun-Story.apk
+          adb shell wm size 360x640
+          adb shell wm density 140
+          sleep 30
+          timeout 180 adb push Yejun-Story.apk /data/local/tmp/story.apk
+          timeout 480 adb shell pm install -t -r /data/local/tmp/story.apk
           adb shell pm path io.github.daebak84byte.pigustory.patch1
       - name: Launch, touch, persist, background and reinstall
         run: |
@@ -68,11 +71,11 @@ jobs:
           import subprocess as s,time,io
           from PIL import Image,ImageChops,ImageStat
           app='io.github.daebak84byte.pigustory.patch1'
-          def adb(*args):return s.check_output(['adb',*map(str,args)],timeout=120)
+          def adb(*args):return s.check_output(['adb',*map(str,args)],timeout=320)
           def sh(*args):return adb('shell',*args).decode().strip()
           def launch():
-              print(sh('monkey','-p',app,'-c','android.intent.category.LAUNCHER','1'))
-              time.sleep(55)
+              print(sh('am','start','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-p',app))
+              time.sleep(70)
           def shot(name):
               time.sleep(5)
               im=Image.open(io.BytesIO(adb('exec-out','screencap','-p'))).convert('RGB')
@@ -85,6 +88,9 @@ jobs:
               print('scene diff',v);assert v>20
           launch()
           a=shot('title')
+          for attempt in range(12):
+              if max(ImageStat.Stat(a).mean)-min(ImageStat.Stat(a).mean)>5:break
+              time.sleep(12);a=shot('title'+str(attempt))
           z=min(a.width/1280,a.height/720)
           def tap(x,y):
               sh('input','tap',int((a.width-1280*z)/2+x*z),int((a.height-720*z)/2+y*z));time.sleep(4)
@@ -100,7 +106,7 @@ jobs:
           files=sh('run-as',app,'find','files','-name','king_hand_2.cfg');print('save',files);assert files
           sh('am','force-stop',app);launch();shot('cold');tap(997,475);saved=shot('restored')
           diff=sum(ImageStat.Stat(ImageChops.difference(m,saved)).mean);print('restore diff',diff);assert diff<15
-          print(adb('install','-r','-t','Yejun-Story.apk'))
+          assert 'Success' in sh('pm','install','-t','-r','/data/local/tmp/story.apk')
           launch();shot('reinstalled');tap(997,475);saved=shot('reinstalled_map');assert sum(ImageStat.Stat(ImageChops.difference(m,saved)).mean)<15
           print('DEVICE PASS')
           PY
