@@ -1,0 +1,91 @@
+name: Android save upgrade check
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/upgrade.yml']
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 38
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build two isolated QA versions with one temporary test certificate
+        run: |
+          set -euo pipefail
+          sed -i '/^\[preset\.1\]/,$d' export_presets.cfg
+          sed -i -e 's/^package\/unique_name=.*/package\/unique_name="io.github.daebak84byte.pigustory.upgradetest"/' -e 's/^architectures\/arm.*=true/\0/' -e '/^architectures\/arm/s/true/false/' -e 's/^package\/signed=.*/package\/signed=false/' export_presets.cfg
+          (
+          cd "$RUNNER_TEMP"
+          base=https://github.com/godotengine/godot/releases/download/4.5.1-stable
+          curl -fsSL --retry 3 "$base/Godot_v4.5.1-stable_linux.x86_64.zip" -o godot.zip
+          unzip -q godot.zip
+          mv Godot_v4.5.1-stable_linux.x86_64 godot
+          chmod +x godot
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          curl -fsSL --retry 3 "$base/Godot_v4.5.1-stable_export_templates.tpz" -o tpl.zip
+          td="$HOME/.local/share/godot/export_templates/4.5.1.stable"
+          mkdir -p "$td" "$HOME/.config/godot"
+          unzip -qj tpl.zip templates/android_debug.apk -d "$td"
+          cat > "$HOME/.config/godot/editor_settings-4.5.tres" <<SETTINGS
+          [gd_resource type="EditorSettings" format=3]
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME_17_X64"
+          SETTINGS
+          )
+          godot="$RUNNER_TEMP/godot"
+          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          "$godot" --headless --editor --import > /dev/null
+          keytool -genkeypair -keystore "$RUNNER_TEMP/qa.p12" -storepass android -keypass android -alias qa -keyalg RSA -validity 2 -dname 'CN=Disposable QA only'
+          for n in 1 2; do
+            sed -i -e "s/^version\/code=.*/version\/code=$n/" -e "s/^version\/name=.*/version\/name=\"qa.$n\"/" export_presets.cfg
+            "$godot" --headless --export-debug Android "$RUNNER_TEMP/u$n.apk" > /dev/null
+            zipalign -f -P 16 4 "$RUNNER_TEMP/u$n.apk" "$RUNNER_TEMP/a$n.apk"
+            apksigner sign --ks "$RUNNER_TEMP/qa.p12" --ks-pass pass:android --out "$RUNNER_TEMP/v$n.apk" "$RUNNER_TEMP/a$n.apk"
+            apksigner verify --print-certs "$RUNNER_TEMP/v$n.apk" | grep 'SHA-256'
+            aapt dump badging "$RUNNER_TEMP/v$n.apk" > "$RUNNER_TEMP/info"
+            grep -F "name='io.github.daebak84byte.pigustory.upgradetest' versionCode='$n'" "$RUNNER_TEMP/info"
+          done
+      - name: Install v1, write save, install v2 over v1 and compare files
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_I_WANT_MY_TCG=yes ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          image='system-images;android-30;google_apis;x86_64'
+          sdkmanager 'emulator' 'platform-tools' "$image" > sdklog
+          echo no | avdmanager create avd -n game -k "$image" --device 'pixel_2'
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -accel off -avd game -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader -cores 4 -memory 3072 -skin 360x640 -feature -Vulkan -camera-back none -camera-front none > emu.log 2>&1 &
+          pid=$!
+          for i in {1..240}; do
+            if ! kill -0 "$pid"; then tail -20 emu.log; exit 1; fi
+            if [ "$(timeout 6 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then break; fi
+            if [ "$i" -gt 239 ];then tail -20 emu.log; exit 1; fi
+            sleep 4
+          done
+          sleep 40
+          pkg=io.github.daebak84byte.pigustory.upgradetest
+          printf '[run]\n\nstage=4\nseen=true\nquiet=true\n' > seed.cfg
+          for n in 1 2; do
+            timeout 180 adb push "v$n.apk" /data/local/tmp/qa.apk
+            timeout 400 adb shell pm install -t -r /data/local/tmp/qa.apk
+            adb shell dumpsys package "$pkg" | grep "versionCode=$n "
+            if [ "$n" = 1 ]; then
+              adb shell run-as "$pkg" mkdir -p files
+              adb shell -T "run-as $pkg sh -c 'cat > files/king_hand_2.cfg'" < seed.cfg
+              adb shell run-as "$pkg" cp files/king_hand_2.cfg files/king_hand_2.cfg.bak
+            fi
+            for file in king_hand_2.cfg king_hand_2.cfg.bak; do
+              adb exec-out run-as "$pkg" cat "files/$file" > readback.cfg
+              cmp seed.cfg readback.cfg
+              echo "v$n $file matches"
+            done
+          done
+          echo 'PASS Android in-place upgrade retained both files'
