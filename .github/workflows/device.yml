@@ -1,0 +1,107 @@
+name: APK install check
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/device.yml']
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - name: Verify public Android release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > release.json
+          tag=$(jq -r .tag_name release.json)
+          [[ "$tag" == story-* ]]
+          sha=$(jq -r '.assets[]|select(.name=="Yejun-Story.apk")|.digest' release.json | cut -d: -f2)
+          echo "Release $tag $sha"
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -p 'Yejun-Story.apk'
+          echo "$sha  Yejun-Story.apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose Yejun-Story.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging Yejun-Story.apk | grep -E 'package:|launchable-activity|native-code|sdkVersion'
+      - name: Boot Android 11 and install original APK
+        run: |
+          set -eu
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          ls -l /dev/kvm
+          pip install -q pillow
+          image='system-images;android-30;google_apis;x86_64'
+          sdkmanager 'emulator' 'platform-tools' "$image" >/tmp/sdklog
+          echo no | avdmanager create avd -n game -k "$image" --device 'pixel_2'
+          adb start-server
+          sudo -E -u "$USER" -g "$(stat -c %G /dev/kvm)" "$ANDROID_HOME/emulator/emulator" -avd game -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader_indirect -cores 2 -memory 3072 -camera-back none -camera-front none > emu.log 2>&1 &
+          for i in {1..100}; do
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then break; fi
+            if [ "$i" -gt 92 ];then tail -50 emu.log; exit 1; fi
+            sleep 3
+          done
+          adb shell input keyevent 82
+          adb shell getprop ro.product.cpu.abilist
+          adb shell getprop ro.build.version.release
+          adb shell wm size 720x1280
+          adb shell wm density 280
+          adb install -t Yejun-Story.apk
+          adb shell pm path io.github.daebak84byte.pigustory
+      - name: Launch, touch, persist, background and reinstall
+        run: |
+          set -eu
+          mkdir -p evidence
+          cat > exercise.py <<'PY'
+          import subprocess as s,time,io
+          from PIL import Image,ImageChops,ImageStat
+          app='io.github.daebak84byte.pigustory'
+          def adb(*args):return s.check_output(['adb',*map(str,args)],timeout=40)
+          def sh(*args):return adb('shell',*args).decode().strip()
+          def launch():
+              print(sh('monkey','-p',app,'-c','android.intent.category.LAUNCHER','1'))
+              time.sleep(10)
+          def shot(name):
+              time.sleep(1.4)
+              im=Image.open(io.BytesIO(adb('exec-out','screencap','-p'))).convert('RGB')
+              im.save('evidence/'+name+'.png')
+              print(name,im.size,ImageStat.Stat(im).mean,sh('pidof',app))
+              assert im.width>im.height and max(ImageStat.Stat(im).stddev)>20
+              return im
+          def change(a,b):
+              v=sum(ImageStat.Stat(ImageChops.difference(a,b)).mean)
+              print('scene diff',v);assert v>20
+          launch()
+          a=shot('title')
+          z=min(a.width/1280,a.height/720)
+          def tap(x,y):
+              sh('input','tap',int((a.width-1280*z)/2+x*z),int((a.height-720*z)/2+y*z));time.sleep(.48)
+          tap(997,475);i=shot('intro');change(a,i)
+          for _ in range(7):tap(1100,657)
+          m=shot('map');change(m,i)
+          tap(451,177);b=shot('brief');change(b,m)
+          tap(804,543);g=shot('game');change(g,b)
+          tap(993,646);shot('throw')
+          sh('input','keyevent','3');time.sleep(2);launch();pause=shot('resume');change(g,pause)
+          print('save',sh('run-as',app,'find','files','-name','king_hand_2.cfg'))
+          sh('am','force-stop',app);launch();shot('cold');tap(997,475);saved=shot('restored')
+          diff=sum(ImageStat.Stat(ImageChops.difference(m,saved)).mean);print('restore diff',diff);assert diff<15
+          print(adb('install','-r','-t','Yejun-Story.apk'))
+          launch();shot('reinstalled');tap(997,475);saved=shot('reinstalled_map');assert sum(ImageStat.Stat(ImageChops.difference(m,saved)).mean)<15
+          print('DEVICE PASS')
+          PY
+          python -u exercise.py
+      - name: Inspect crash and Godot logs
+        if: always()
+        run: |
+          mkdir -p evidence
+          adb logcat -b crash -d | tail -60 || true
+          adb logcat -d | grep -Ei 'godot|FATAL EXCEPTION|Fatal signal|ANR in ' > evidence/game.log || true
+          tail -20 evidence/game.log
+          if grep -Ei 'SCRIPT ERROR|FATAL EXCEPTION|Fatal signal|ANR in ' evidence/game.log; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Android-evidence
+          path: evidence
+          retention-days: 5
