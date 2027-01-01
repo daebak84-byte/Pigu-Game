@@ -56,7 +56,7 @@ jobs:
           set -eu
           cd "$RUNNER_TEMP"
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          export ANDROID_I_WANT_MY_TCG=yes ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           image='system-images;android-29;default;x86_64'
           sdkmanager 'emulator' 'platform-tools' "$image" > sdklog
@@ -65,10 +65,16 @@ jobs:
           echo 'hw.lcd.height=360' >> "$ANDROID_AVD_HOME/game.avd/config.ini"
           echo 'hw.lcd.density=160' >> "$ANDROID_AVD_HOME/game.avd/config.ini"
           adb start-server
-          "$ANDROID_HOME/emulator/emulator" -accel off -avd game -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader -cores 4 -memory 3072 -skin 640x360 -feature -Vulkan -camera-back none -camera-front none > emu.log 2>&1 &
+          pip install -q pillow
+          test "${{ runner.environment }}" = github-hosted
+          if ! command -v setfacl; then sudo apt-get update -qq && sudo apt-get install -y acl; fi
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          trap 'sudo setfacl -x "u:$(id -un)" /dev/kvm' EXIT
+          export LIBGL_ALWAYS_SOFTWARE=1
+          xvfb-run -a "$ANDROID_HOME/emulator/emulator" -accel on -avd game -no-window -no-boot-anim -no-snapshot -no-audio -gpu host -cores 4 -memory 3072 -skin 640x360 -feature -Vulkan -camera-back none -camera-front none > emu.log 2>&1 &
           pid=$!
           for i in {1..240}; do
-            if ! kill -0 "$pid"; then tail -20 emu.log; exit 1; fi
+            if ! kill -0 "$pid"; then tail -60 emu.log; exit 1; fi
             if [ "$(timeout 6 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then break; fi
             if [ "$i" -gt 239 ];then tail -20 emu.log; exit 1; fi
             sleep 4
@@ -83,7 +89,7 @@ jobs:
             timeout 180 adb push "v$n.apk" /data/local/tmp/qa.apk
             for i in {1..4}; do
               if timeout 180 adb shell pm install -t -r /data/local/tmp/qa.apk; then break; fi
-              sleep 15
+              sleep 5
             done
             adb shell dumpsys package "$pkg" | grep "versionCode=$n "
             if [ "$n" = 1 ]; then
@@ -100,9 +106,9 @@ jobs:
           echo 'PASS Android in-place upgrade retained both files'
           adb shell input keyevent 82 || true
           adb shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg"
-          sleep 60
+          sleep 14
           adb shell input tap 424 203
-          sleep 15
+          sleep 5
           adb shell pidof "$pkg"
           adb exec-out screencap -p > restored.png
           adb shell am force-stop "$pkg"
@@ -121,17 +127,17 @@ jobs:
           adb shell pm install -t /data/local/tmp/public.apk
           adb shell pm path "$pkg"
           adb shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg"
-          sleep 50
+          sleep 14
           adb shell input tap 424 203
-          sleep 30
+          sleep 6
           adb shell input tap 424 203
-          sleep 12
+          sleep 4
           adb shell pidof "$pkg"
           adb exec-out screencap -p > title.png
           adb shell input tap 498 237
           sleep 8
           adb exec-out screencap -p > intro.png
-          for i in {1..7}; do adb shell input tap 550 329; sleep 4; done
+          for i in {1..7}; do adb shell input tap 550 329; sleep 1; done
           sleep 6
           adb exec-out screencap -p > map.png
           adb logcat -d | grep -Ei 'godot|FATAL EXCEPTION|ANR in ' | tail -25 || true
@@ -152,6 +158,16 @@ jobs:
           adb exec-out run-as "$pkg" cat files/king_hand_2.cfg > after.cfg
           cmp saved.cfg after.cfg
           echo 'PASS public release install, story navigation and reinstall'
+          python - <<'PYTEST'
+          from PIL import Image, ImageStat, ImageChops
+          prev=None
+          for name in ['title','intro','map','training','paused']:
+              im=Image.open(name+'.png').convert('RGB')
+              print(name,im.size,ImageStat.Stat(im).stddev)
+              assert max(ImageStat.Stat(im).stddev)>15
+              if prev is not None: assert sum(ImageStat.Stat(ImageChops.difference(prev,im)).mean)>10
+              prev=im
+          PYTEST
       - uses: actions/upload-artifact@v4
         if: always()
         with:
