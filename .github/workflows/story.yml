@@ -2,7 +2,7 @@ name: Mountain Story
 on:
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency: story-android-release
 jobs:
   export:
@@ -51,38 +51,14 @@ jobs:
           if grep -q 'SCRIPT ERROR' "$RUNNER_TEMP/check.log"; then exit 1; fi
           godot --headless --export-release Android "$RUNNER_TEMP/game.apk"
           cd "$RUNNER_TEMP"
-          zipalign -f -P 16 4 game.apk aligned.apk
-      - name: Sign with the permanent Android identity
-        env:
-          IDENTITY: ${{ secrets.PIGU_ANDROID_SIGNING }}
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP"
-          umask 077
-          test -n "$IDENTITY" || { echo 'Configure PIGU_ANDROID_SIGNING first'; exit 1; }
-          trap 'rm -f release.p12' EXIT
-          export STORE_PASS="${IDENTITY%%:*}"
-          printf '%s' "${IDENTITY#*:}" | base64 -d > release.p12
-          unset IDENTITY
-          apksigner sign --ks release.p12 --ks-key-alias pigu --ks-pass env:STORE_PASS --key-pass env:STORE_PASS --out Yejun-Story.apk aligned.apk
-          apksigner verify --print-certs Yejun-Story.apk | tee certificate.txt
-          export PIN=$(awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}' certificate.txt)
-          [[ "$PIN" =~ ^[0-9a-f]{64}$ ]]
-          echo "PIN=$PIN" >> "$GITHUB_ENV"
-          aapt dump badging Yejun-Story.apk > info.txt
+          zipalign -f -P 16 4 game.apk "Yejun-$VERSION-unsigned.apk"
+          aapt dump badging "Yejun-$VERSION-unsigned.apk" > info.txt
           grep -F "package: name='io.github.daebak84byte.pigustory.stable' versionCode='$CODE' versionName='$VERSION'" info.txt
           if grep -E 'android.permission.INTERNET|application-debuggable' info.txt; then exit 1; fi
-      - name: Publish installable APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/releases" > "$RUNNER_TEMP/releases.json"
-          jq -e --argjson code "$CODE" '[.[] | .tag_name | select(startswith("story-stable-")) | split("-")[-1] | tonumber] | (max // 0) < $code' "$RUNNER_TEMP/releases.json"
-          previous=$(jq -r '[.[] | select(.tag_name | startswith("story-stable-"))][0].tag_name // empty' "$RUNNER_TEMP/releases.json")
-          if [[ -n "$previous" ]]; then
-            gh release download "$previous" -p Yejun-Story.apk -D "$RUNNER_TEMP/previous"
-            apksigner verify --print-certs "$RUNNER_TEMP/previous/Yejun-Story.apk" > "$RUNNER_TEMP/old.txt"
-            grep -Fi "Signer #1 certificate SHA-256 digest: $PIN" "$RUNNER_TEMP/old.txt" || { echo "Signing identity changed. Aborting."; exit 1; }
-          fi
-          gh release create "story-stable-$CODE" "$RUNNER_TEMP/Yejun-Story.apk" --target "$GITHUB_SHA" --title "열혈피구 강예준 $VERSION · 설치판" --notes '안드로이드 오프라인 설치판. 2.1 계열부터 기존 설치판을 삭제하지 말고 같은 기기에 업데이트하세요. 앱 삭제나 데이터 초기화 시 기록이 사라집니다. 이전 테스트판 2.0과 2.0.1은 별도 앱으로 남으며 저장 기록이 자동 이전되지 않습니다.'
+          if apksigner verify "Yejun-$VERSION-unsigned.apk" >/dev/null 2>&1; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Android-unsigned-${{ env.VERSION }}
+          path: ${{ runner.temp }}/Yejun-*-unsigned.apk
+          if-no-files-found: error
+          retention-days: 14
