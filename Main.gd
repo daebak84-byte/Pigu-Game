@@ -30,7 +30,7 @@ var notice=""
 var good=false
 var target=0
 var lane=1
-var shots=0
+var tip_remaining=0.0
 var fired=0.0
 var pattern=[]
 var chosen=[]
@@ -47,7 +47,7 @@ var end_pos=Vector2.ZERO
 var power=0
 var armor=0
 var jump=0.0
-var charge=0.0
+var tap_stage=-1
 var counter=false
 var passing=false
 var result=false
@@ -57,21 +57,17 @@ var audio=[]
 var saved=true
 var prev_screen=""
 var anim=0.0
-var streak=0
 var volley=0
 var shield=-1
 var form=0
 var hot=false
 var assist=0
-var fly=0.0
 var names=["강예준","윤하늘","최도윤","이서진","박지우","한태오","김소라","차민호","송나리","박지호"]
 
 func _ready():
- var file=ConfigFile.new()
- if file.load(SAVE)==OK:
-  cleared=clampi(int(file.get_value("run","stage",0)),0,5)
-  seen=file.get_value("run","seen",false)
-  muted=file.get_value("run","quiet",false)
+ get_tree().quit_on_go_back=false
+ if not restore(SAVE) and restore(SAVE+".bak"):
+  save_run()
  for i in 5:
   var wav=AudioStreamWAV.new()
   wav.format=AudioStreamWAV.FORMAT_16_BITS
@@ -94,17 +90,40 @@ func _ready():
 func sound(i):
  if not muted: audio[i].play()
 
+func restore(path):
+ if not FileAccess.file_exists(path):return false
+ var config=ConfigFile.new()
+ if config.load(path)!=OK:return false
+ var stage=config.get_value("run","stage",-1)
+ var watched=config.get_value("run","seen",-1)
+ var quiet=config.get_value("run","quiet",false)
+ if typeof(stage)!=TYPE_INT or stage<0 or stage>5:return false
+ if typeof(watched)!=TYPE_BOOL or typeof(quiet)!=TYPE_BOOL:return false
+ if stage>0 and not watched:return false
+ cleared=stage
+ seen=watched
+ muted=quiet
+ return true
+
 func save_run():
  var file=ConfigFile.new()
  file.set_value("run","stage",cleared)
  file.set_value("run","seen",seen)
  file.set_value("run","quiet",muted)
- saved=file.save(SAVE)==OK
+ saved=false
+ if file.save(SAVE+".tmp")!=OK:return
+ var dir=DirAccess.open("user://")
+ if dir==null:return
+ if dir.rename(SAVE+".tmp",SAVE)!=OK:return
+ saved=true
+ if file.save(SAVE+".spare")==OK:
+  dir.rename(SAVE+".spare",SAVE+".bak")
 
 func stat(i):
  return 5+(3 if cleared>i else 0)+(1 if cleared==5 else 0)
 
 func go(dest):
+ tip_remaining=0.0
  screen=dest
  zones.clear()
  timer=0.0
@@ -255,7 +274,10 @@ func _input(e):
  if e is InputEventMouseButton and e.pressed and e.button_index==MOUSE_BUTTON_LEFT:
   for z in range(zones.size()-1,-1,-1):
    if zones[z][0].has_point(e.position):
-    act(zones[z][1])
+    var command=zones[z][1]
+    if screen=="game" and chapter==3 and typeof(command)==TYPE_INT and tap_stage!=last_lane:
+     return
+    act(command)
     return
  if e is InputEventKey and e.pressed and not e.echo:
   if e.keycode==KEY_ESCAPE:
@@ -268,7 +290,7 @@ func _input(e):
    elif screen=="gear":act("exit")
    else:act({"title":"play","intro":"next","ending":"next","brief":"start","result":"continue"}.get(screen,""))
   elif screen=="game" and not paused:
-   if chapter==1 and e.keycode in [KEY_LEFT,KEY_RIGHT,KEY_A,KEY_D]:
+   if chapter==1 and hold<=0 and e.keycode in [KEY_LEFT,KEY_RIGHT,KEY_A,KEY_D]:
     lane=clampi(lane+(1 if e.keycode in [KEY_RIGHT,KEY_D] else -1),0,2)
    if chapter==4:
     if e.keycode in [KEY_E,KEY_C]:act("pass")
@@ -448,6 +470,7 @@ func draw_training():
   txt("다섯 자리를 기억해!   %d"%ceili(preview) if preview>0 else "같은 칸을 선택해!    %d / 5"%chosen.size(),431,655,32)
   button("다시 보기",864,620,319,"review",B,74)
  elif chapter==3:
+  tap_stage=last_lane
   rect(92,118,1096,460,D)
   for i in 3:
    var y=210+i*136
@@ -483,13 +506,11 @@ func start_match():
  shield=5
  jump=0
  volley=0
- streak=0
  phase="aim"
  passing=false
  counter=false
  hot=false
  anim=0
- fly=0
 
 func player_pos(i):
  var k=i%5
@@ -502,6 +523,7 @@ func player_pos(i):
 
 func match_key(id):
  if phase=="aim":
+  tip_remaining=0.0
   if id=="pass":
    if allies.size()>1:
     start_pos=player_pos(user)-Vector2(0,67)
@@ -512,6 +534,10 @@ func match_key(id):
     timer=0
     jump=0
     sound(4)
+   else:
+    notice="혼자 남았어! 점프해서 가드를 뚫어."
+    tip_remaining=1.35
+    sound(1)
   elif id=="jump" and jump<=0:
    jump=.62
    sound(4)
@@ -532,7 +558,11 @@ func match_key(id):
   else:miss()
 
 func launch(idx,special):
- if special and power<100:return
+ if special and power<100:
+  notice="SP가 부족해! 공을 잡거나 상대를 맞혀 봐."
+  tip_remaining=1.35
+  sound(1)
+  return
  hot=special
  if hot:power=0
  opponent=idx
@@ -628,13 +658,13 @@ func draw_match():
   if i==user:
    ring(p,24,Y,6)
    pose=11 if anim>0 else 9 if phase=="return" else 8
-   txt(names[user],p.x,p.y-147,21,Y,172,6)
+   txt(names[user],p.x,maxf(162,p.y-147),21,Y,172,6)
   elif i==opponent and phase=="wind":pose=10
   if phase=="aim" and i==shield:
    ring(p-Vector2(0,62),66,M)
-   txt("가드",p.x,p.y-144,23,M,125,5)
+   txt("가드",p.x,maxf(162,p.y-144),23,M,125,5)
   person(i,p.x,p.y,137,pose)
-  if i>=5 and phase=="aim":zones.append([Rect2(p.x-71,p.y-134,142,144),i])
+  if i>=5 and phase=="aim":zones.append([Rect2(p.x-71,maxf(145,p.y-134),142,p.y+10-maxf(145,p.y-134)),i])
  var hint="가드를 피해서 상대를 터치!    패스 후에는 가드도 뚫을 수 있어."
  if phase=="aim":
   ball(player_pos(user)+Vector2(34,-68),21,power==100)
@@ -656,7 +686,7 @@ func draw_match():
    var u=maxf(0,f-j*.017)
    draw_circle(start_pos.lerp(end_pos,u)-Vector2(0,sin(PI*u)*arc),23-j*2,Color(1,.33 if hot else 1,.04 if hot else .86,.68))
   ball(p,27,hot)
- if hold>0:hint=notice
+ if hold>0 or (phase=="aim" and tip_remaining>0):hint=notice
  panel(192,91,896,53,D)
  txt(hint,640,117,25,Y if hold<=0 or good else W)
  rect(0,609,1280,111,N)
@@ -679,10 +709,11 @@ func draw_match():
   txt("불꽃 슛!",902,381,88,Y,644,13)
 
 func _process(delta):
- if not paused:clock+=delta
+ if not paused:clock+=minf(delta,.15)
  if screen!="game" or paused:return
  queue_redraw()
- var dt=minf(delta,.06)
+ var dt=minf(delta,.15)
+ tip_remaining=maxf(0.0,tip_remaining-dt)
  if hold>0:
   hold=maxf(hold-dt,0)
   if hold<=0:
@@ -697,6 +728,11 @@ func _process(delta):
  if chapter==4:match_tick(dt)
 
 func _notification(what):
- if what==NOTIFICATION_APPLICATION_FOCUS_OUT and screen=="game":
+ if what==NOTIFICATION_WM_GO_BACK_REQUEST and is_inside_tree():
+  if screen=="title":get_tree().quit()
+  elif screen=="game":act("pause")
+  else:act("exit")
+ if what in [NOTIFICATION_APPLICATION_FOCUS_OUT,NOTIFICATION_APPLICATION_PAUSED] and screen=="game":
+  zones.clear()
   paused=true
   queue_redraw()
