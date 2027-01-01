@@ -1,0 +1,68 @@
+name: Story browser check
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/story-check.yml']
+permissions: {}
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Test live game and chapter controls
+        run: |
+          pip install -q playwright pillow
+          python -u - <<'PY'
+          from playwright.sync_api import sync_playwright
+          from PIL import Image, ImageChops, ImageStat
+          import shutil,io
+          with sync_playwright() as p:
+              b=p.chromium.launch(executable_path=shutil.which('google-chrome'),args=['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'])
+              t=b.new_page(viewport={'width':1280,'height':720})
+              errors=[]
+              t.on('pageerror',lambda e:errors.append(str(e)))
+              def log(msg):
+                  if 'SCRIPT ERROR' in msg.text: errors.append(msg.text)
+                  if 'Godot Engine' in msg.text or msg.type=='error': print(msg.text[:200])
+              t.on('console',log)
+              t.goto('https://daebak84-byte.github.io/Pigu-Game/story/',timeout=85000)
+              t.locator('#status').wait_for(state='hidden',timeout=85000)
+              def shot(name):
+                  t.wait_for_timeout(1200)
+                  im=Image.open(io.BytesIO(t.screenshot(path=name+'.png'))).convert('RGB')
+                  print(name,ImageStat.Stat(im).mean)
+                  assert max(ImageStat.Stat(im).stddev)>22
+                  return im
+              def diff(a,b):
+                  d=sum(ImageStat.Stat(ImageChops.difference(a,b)).mean)
+                  print('scene change',d)
+                  assert d>22
+              t.wait_for_timeout(2500)
+              title=shot('title')
+              t.mouse.click(990,476)
+              intro=shot('intro')
+              diff(title,intro)
+              for i in range(7):
+                  t.mouse.click(1084,661)
+                  t.wait_for_timeout(420)
+              chart=shot('map')
+              diff(chart,intro)
+              t.mouse.click(516,170)
+              brief=shot('brief')
+              diff(chart,brief)
+              t.mouse.click(785,540)
+              throwing=shot('throw')
+              diff(throwing,brief)
+              t.keyboard.press('z')
+              t.wait_for_timeout(500)
+              t.keyboard.press('Escape')
+              diff(throwing,shot('pause'))
+              assert not errors,errors
+              b.close()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: story-screens
+          path: '*.png'
+          retention-days: 3
