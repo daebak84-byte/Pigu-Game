@@ -1,0 +1,266 @@
+<!doctype html><html lang="ko"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>PIGU GAME · 강예준의 가족 피구</title>
+<style>
+*{box-sizing:border-box;touch-action:none;user-select:none}body{margin:0;background:#101938;color:white;font:bold 16px system-ui;display:grid;place-items:center;height:100dvh;overflow:hidden}
+main{width:min(100vw,166.66dvh);aspect-ratio:5/3;position:relative;container-type:inline-size}
+canvas{width:100%;height:100%;display:block}
+section{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;background:#091742a6;text-align:center;font-size:2cqw}
+h1{font:italic 1000 10cqw/.98 Arial,sans-serif;letter-spacing:-.55cqw;margin:1cqw;text-shadow:0 .7cqw #182353;-webkit-text-stroke:.25cqw #182353}
+b{color:#ffdf43}small{font-size:1.75cqw;color:#d4faff;letter-spacing:.2cqw}
+p{line-height:1.7;margin:1cqw 0 2cqw}
+button{border:solid .3cqw #141f4b;background:#fff;border-radius:1.5cqw;box-shadow:0 .5cqw #141f4b;color:#13204b;font:900 2cqw system-ui;padding:1.15cqw 2.4cqw;cursor:pointer;margin:.5cqw}
+button:active{transform:translateY(.4cqw)}.gold{background:#ffdb39}#pause{position:absolute;right:1%;top:1%;padding:.45cqw 1.2cqw}
+nav{display:none;position:absolute;bottom:0;width:100%;justify-content:flex-end;pointer-events:none}
+nav button{pointer-events:auto;padding:1cqw;font-size:2.2cqw;min-width:8cqw;height:7cqw}
+#stick{position:absolute;left:2%;bottom:0;width:12cqw;height:12cqw;border-radius:50%;background:#172a6599;border:.3cqw solid white;pointer-events:auto}
+i{position:absolute;inset:29%;background:white;border-radius:50%}
+aside{display:none}[hidden]{display:none!important}
+@media(pointer:coarse){nav{display:flex}}
+@media(orientation:portrait){aside{display:block;position:absolute;bottom:10%}}
+</style>
+<main>
+<canvas width="1500" height="900"></canvas>
+<button id="pause" hidden>Ⅱ</button>
+<nav hidden><div id="stick"><i></i></div><button data-k="Tab">교체</button><button data-k="KeyE">패스</button><button data-k="Space">회피</button><button data-k="KeyQ">필살기</button><button class="gold" data-k="KeyF">슛 / 캐치</button></nav>
+<section><small>★　강예준의 가족 피구　★</small><h1>PIGU <b>GAME</b></h1>
+<p></p><div id="buttons"></div></section>
+</main><aside>가로로 돌리면 크게 플레이할 수 있어요</aside>
+<script>
+const $=s=>document.querySelector(s),cv=$('canvas'),g=cv.getContext('2d'),tau=Math.PI*2,
+clamp=(v,a,b)=>Math.min(b,Math.max(a,v)),dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y)
+g.scale(1.5,1.5)
+let players,me,owner,ball,time,hold,charge,energy,mode,state,keys={},aim,joy=[0,0],msg,life,audio,clock=0
+function sound(f){
+ if(!audio)return
+ let o=audio.createOscillator(),v=audio.createGain(),t=audio.currentTime
+ o.frequency.value=f;o.frequency.exponentialRampToValueAtTime(f*.45,t+.13)
+ v.gain.value=.08;v.gain.exponentialRampToValueAtTime(.001,t+.15)
+ o.connect(v).connect(audio.destination);o.start();o.stop(t+.16)
+}
+function show(s,title,info,opts){
+ state=s;keys={};joy=[0,0];charge=null;$('i').style.transform=''
+ $('section').hidden=s==='play';$('nav').hidden=$('#pause').hidden=s!=='play'
+ $('[data-k=KeyQ]').hidden=!mode
+ $('h1').innerHTML=title;$('p').innerHTML=info;$('#buttons').replaceChildren()
+ for(let [label,fn] of opts){
+ let b=document.createElement('button');b.textContent=label;b.onclick=fn
+ if(!$('#buttons').childElementCount)b.className='gold'
+ $('#buttons').append(b)}
+}
+function menu(){
+ reset();draw()
+ show('menu','PIGU <b>GAME</b>','주장 강예준　·　엄마 이상미　·　아빠 강석진<br>윤하늘과 최도윤이 함께하는 5 대 5 피구 대결',[
+ ['⚡ 판타지 피구',()=>start(1)],['일반 피구',()=>start(0)],['게임 방법',()=>help(menu)]])
+}
+function help(back){
+ show('help','<b>PLAY</b> GUIDE','상대 내야를 모두 맞히거나 3분 뒤 더 많이 살아남으면 승리!<br>맞으면 외야로 이동해요. 외야에서 맞히면 다시 복귀해요.<br>WASD 이동　·　Tab 교체　·　E 패스　·　Space 회피<br>상대를 클릭하거나 F로 자동 조준해요. 길게 누르면 강슛!<br>공이 닿기 직전 우클릭 또는 F로 캐치하세요.<br>5초 후 자동으로 던져요. 모바일은 왼쪽 스틱과 오른쪽 버튼을 사용하세요.<br>판타지 모드는 적중과 캐치로 충전 후 Q로 불꽃슛!', [['돌아가기',back]])
+}
+function resume(){show('play','','',[])}
+function pause(){show('pause','TIME <b>OUT</b>','잠깐 쉬어 가요.',[['계속하기',resume],['게임 방법',()=>help(pause)],['처음으로',menu]])}
+$('#pause').onclick=pause
+function reset(){
+ players='강예준 이상미 강석진 윤하늘 최도윤 한태오 김소라 차민호 송나리 박지호'.split(' ').map((name,i)=>{
+ let t=+(i>=5),j=i%5,x=[370,200,200,365,365][j],y=[313,227,389,183,436][j]
+ if(t)x=1000-x
+ return {name,i,t,x,y,hx:x,hy:y,out:false,guard:0,dash:0,cool:0,rest:0}
+ })
+ me=owner=players[0];time=180;hold=energy=life=0;ball=aim=charge=null;msg=''
+}
+function start(m){mode=m;reset();resume();audio??=new AudioContext();audio.resume();say('강예준 선공!  길게 눌러 강슛',650)}
+function say(s,f){msg=s;life=1.25;sound(f)}
+const live=t=>players.filter(p=>p.t===t&&!p.out)
+function give(p){
+ ball=null;owner=p;hold=0;charge=null
+ if(!p.t)me=p
+}
+function shoot(special=false){
+ if(!owner)return
+ let p=owner,targets=live(1-p.t),a=p.t?targets[Math.floor(Math.random()*targets.length)]:
+ targets.sort((u,v)=>dist(u,aim||p)-dist(v,aim||p))[0]
+ let speed=special?1200:p.t?490+Math.random()*140:590+Math.min(1,charge||0)*340
+ let k=speed/dist(p,a)
+ ball={x:p.x,y:p.y,vx:(a.x-p.x)*k,vy:(a.y-p.y)*k,from:p,target:a,special,age:0}
+ owner=charge=null;sound(special?380:220)
+ if(p.t)me=a
+}
+function action(k){
+ if(k==='Escape'&&state==='pause')return resume()
+ if(state!=='play')return
+ if(k==='Escape')return pause()
+ if(k==="Tab"){
+ let team=players.slice(0,5)
+ me=team[(me.i+1)%5];charge=null
+ }
+ if(k==='Space'&&me.cool<=0){me.dash=.27;me.cool=1.25;sound(170)}
+ if((k==='KeyF'||k==='catch')&&me===owner&&k!=='catch')charge=0
+ else if((k==='KeyF'||k==='catch')&&me.rest<=0){me.guard=.33;me.rest=.75}
+ if(owner&&owner.t===0){
+ if(k==='KeyE'){let next=owner===me?players[(me.i+1)%5]:me;give(next);say(next.name+' 패스!',440)}
+ if(k==="KeyQ"&&mode&&energy>=100){me=owner;energy=0;shoot(true);say('불꽃슛!',800)}
+ }
+}
+function release(){if(state==='play'&&charge!==null&&owner===me)shoot()}
+onkeydown=e=>{if(state==="play"&&(e.code==="Tab"||e.code==="Space"))e.preventDefault();keys[e.code]=1;if(!e.repeat)action(e.code)}
+onkeyup=e=>{keys[e.code]=0;if(e.code==='KeyF')release()}
+onblur=()=>{if(state==='play')pause()}
+cv.oncontextmenu=e=>e.preventDefault()
+function point(e){
+ let r=cv.getBoundingClientRect(),y=(e.clientY-r.top)*600/r.height
+ aim={x:500+((e.clientX-r.left)*1000/r.width-500)/scale(y),y:y+24}
+}
+cv.onpointermove=point
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);point(e);action(e.button===2?'catch':'KeyF')}
+cv.onpointerup=e=>{if(e.button!==2)release();if(e.pointerType==='touch')aim=null}
+for(let b of document.querySelectorAll('nav button')){
+ b.onpointerdown=e=>{aim=null;b.setPointerCapture(e.pointerId);action(b.dataset.k)}
+ b.onpointerup=()=>{if(b.dataset.k==='KeyF')release()}
+}
+let stick=$('#stick')
+stick.onpointerdown=e=>{stick.setPointerCapture(e.pointerId);stick.onpointermove(e)}
+stick.onpointermove=e=>{
+ if(!stick.hasPointerCapture(e.pointerId))return
+ let r=stick.getBoundingClientRect(),x=e.clientX-r.x-r.width/2,y=e.clientY-r.y-r.height/2,l=Math.max(r.width*.3,Math.hypot(x,y))
+ joy=[x/l,y/l];$('i').style.transform='translate('+70*joy[0]+'%,'+70*joy[1]+'%)'
+}
+stick.onlostpointercapture=()=>{joy=[0,0];$('i').style.transform=''}
+onpointercancel=()=>charge=null
+function place(p,out){
+ p.out=out;p.x=out?(p.t?56:944):p.hx;p.y=out?175+65*(p.i%5):p.hy
+}
+function tick(dt){
+ time-=dt;life-=dt;hold+=dt
+ if(charge!==null)charge+=dt
+ for(let p of players){
+ p.guard-=dt;p.cool-=dt;p.dash-=dt;p.rest-=dt
+ if(p===me){
+ let dx=joy[0]+(keys.KeyD||0)-(keys.KeyA||0),dy=joy[1]+(keys.KeyS||0)-(keys.KeyW||0)
+ let v=dt*(p.dash>0?500:220)/Math.max(1,Math.hypot(dx,dy))
+ if(!p.out)p.x=clamp(p.x+dx*v,p.t?535:140,p.t?860:465)
+ p.y=clamp(p.y+dy*v,165,455)
+ }else if(!p.out){
+ let tx=p.hx+Math.sin(clock*1.6+p.i)*45,ty=p.hy+Math.cos(clock*2+p.i*5)*32
+ p.x+=clamp(tx-p.x,-90*dt,90*dt);p.y+=clamp(ty-p.y,-75*dt,75*dt)
+ }
+ }
+ if(owner){
+ if(owner.t&&hold>1.12)shoot()
+ else if(!owner.t&&hold>5)shoot()
+ }else{
+ let b=ball,t=1-b.from.t
+ b.x+=b.vx*dt;b.y+=b.vy*dt;b.age+=dt
+ for(let p of live(t)){
+ if(dist(p,b)>35||p.dash>0)continue
+ if(p.guard>0||(p!==me&&Math.random()<(b.special?0:.17))){
+ give(p);say(p.name+' 캐치!',770)
+ if(!t)energy=Math.min(100,energy+50)
+ }else{
+ place(p,true)
+ let back=b.from.out
+ if(back)place(b.from,false)
+ if(t)energy=Math.min(100,energy+35)
+ say(p.name+' 아웃!'+(back?'  '+b.from.name+' 복귀!':''),115)
+ let team=live(t)
+ if(team.length)give(team[Math.floor(Math.random()*team.length)])
+ }
+ break
+ }
+ if(ball&&live(t).length&&(b.x<20||b.x>980||b.y<105||b.y>505||b.age>2)){
+ let field=players.filter(p=>p.t!==t&&p.out)
+ give(field.length?field.sort((a,c)=>dist(a,b)-dist(c,b))[0]:live(t)[0])
+ say('라인 아웃 · '+owner.name+' 공격',300)
+ }
+ }
+ let a=live(0).length,b=live(1).length
+ if(time<=0||!a||!b)show('end',a>b?'승리!':a===b?'무승부':'아쉬운 패배','예준 패밀리　'+a+' : '+b+'　레드 스타즈',[['한 번 더',()=>start(mode)],['처음으로',menu]])
+}
+const navy='#14224b',white='#fff',yellow='#ffdb3c',scale=y=>.81+y*.00043,X=(x,y)=>500+(x-500)*scale(y)
+function box(x,y,w,h,c,r=0){g.fillStyle=c;g.beginPath();g.roundRect(x,y,w,h,r);g.fill()}
+function oval(x,y,w,h,c){g.fillStyle=c;g.beginPath();g.ellipse(x,y,w,h,0,0,tau);g.fill()}
+function label(s,x,y,size,c=white){g.fillStyle=c;g.textAlign='center';g.font='900 '+size+'px system-ui';g.fillText(s,x,y)}
+function court(a,b,c,d,color){
+ g.beginPath();g.moveTo(X(a,c),c);g.lineTo(X(b,c),c);g.lineTo(X(b,d),d);g.lineTo(X(a,d),d);g.closePath();g.fillStyle=color;g.fill()
+}
+function field(){
+ box(0,0,1000,600,navy)
+ for(let j=0;j<3;j++)for(let i=0;i<57;i++){
+ let x=i*18+j%2*9,y=66+j*15
+ oval(x,y,8,10,['#617dd1','#fab790','#32c5d3','#f67687','#fbd666'][(i*i+j*3+i)%5])
+ oval(x,y-5,8,5,'#293868')
+ }
+ box(0,101,1000,24,'#203568')
+ for(let i=0;i<9;i++)label(i%2?'★   ★   ★':'PIGU   CUP',55+111*i,118,13,i%2?yellow:white)
+ box(0,125,1000,389,'#298f89')
+ court(0,1000,135,490,white)
+ court(4,111,139,486,'#ba4562');court(889,996,139,486,'#215bb9')
+ court(116,498,139,486,'#319de5');court(502,884,139,486,'#f56862')
+ for(let y=140;y<486;y+=32)court(116,884,y,y+15,'#ffffff0f')
+ for(let x of [274,724])court(x,x+2,139,486,'#ffffff65')
+ g.strokeStyle=white;g.lineWidth=4;g.beginPath();g.ellipse(500,312,77,62,0,0,tau);g.stroke()
+ label('★',500,328,48,white)
+ box(215,6,570,48,'#0b1535',20)
+ box(220,9,215,42,'#1979ea',16);box(565,9,215,42,'#e64459',16)
+ label('예준 패밀리',310,37,21);label('레드 스타즈',690,37,21)
+ label(live(0).length,406,40,29);label(live(1).length,594,40,29)
+ let s=Math.max(0,Math.ceil(time))
+ label(Math.floor(s/60)+':'+String(s%60).padStart(2,'0'),500,40,30,yellow)
+}
+function person(p){
+ let y=p.y,x=X(p.x,y),c=p.t?'#e8294d':'#1155db',hair=['#25243e','#854131','#292539','#653753','#303467','#4b2541','#903526','#332238','#61452c','#26364c'][p.i],skin='#ffca96'
+ g.save();g.translate(x,y);g.scale(scale(y),scale(y))
+ oval(0,2,29,9,'#13184750')
+ if(p===me){oval(0,1,33,11,yellow);oval(0,1,28,8,'#21438c')}
+ if(p.dash>0){g.globalAlpha=.55;g.rotate(.52)}
+ if(p.guard>0)oval(0,-28,39,39,'#90fffbaa')
+ for(let d of [-1,1]){
+ box(d*10-7,-13,15,15,navy,5);box(d*10-7,-9,15,8,white,4)
+ oval(d*18,-22,7,10,c);oval(d*20,-17,6,6,skin)
+ }
+ box(-16,-36,32,26,navy,8);box(-14,-36,28,22,c,7)
+ label(p.i%5+1,0,-18,13)
+ g.translate(0,Math.sin(clock*5+p.i)*1.5)
+ if([1,3,6,8].includes(p.i))oval(-17,-55,13,16,hair)
+ oval(0,-49,25,23,hair);oval(0,-44,22,17,skin)
+ for(let d of [-1,1]){
+ oval(d*9,-45,2.6,4,navy);oval(d*15,-39,4,2,'#ff917b')
+ if(!p.i){g.strokeStyle=navy;g.lineWidth=2;g.beginPath();g.arc(d*9,-44,7,0,tau);g.stroke()}
+ }
+ if(!p.i)box(-3,-45,6,2,navy)
+ oval(0,-36,3,1.6,'#ad5040')
+ for(let j=-1;j<=1;j++)oval(j*13,-59+j*2,11,7,hair)
+ box(-23,-64,46,6,p.i?c:yellow,3)
+ let w=p===me?86:68
+ box(-w/2,-94,w,21,p===me?yellow:navy,8)
+ label((p===me?'▶ ':'')+p.name,0,-78,15,p===me?navy:white)
+ g.restore()
+}
+function draw(){
+ field()
+ if(ball){
+ let b=ball
+ g.strokeStyle=b.special?'#ffdf36':'#ffffffaa';g.lineWidth=8
+ g.beginPath();g.moveTo(X(b.x,b.y),b.y-24);g.lineTo(X(b.x-b.vx*.06,b.y),b.y-24-b.vy*.06);g.stroke()
+ }
+ for(let p of [...players].sort((a,b)=>a.y-b.y))person(p)
+ let b=owner||ball,x=X(b.x,b.y)+(owner?(owner.t?-25:25):0),y=b.y-24
+ if(ball?.special)oval(x,y,22,22,'#ff7316')
+ oval(x,y,15,15,navy);oval(x,y,13,13,'#ff8c12');oval(x,y-3,12,9,yellow);oval(x-4,y-6,5,3,white)
+ if(life>0){box(330,61,340,37,navy,15);label(msg,500,87,19,yellow)}
+ let touch=matchMedia('(pointer:coarse)').matches
+ let status=owner?(owner.t?'수비 준비':owner===me?'공격!':owner.name+' 보유'):'공 이동 중'
+ label(me.name+'   ·   '+status+(mode?'   ⚡ '+energy+'%':''),touch?305:500,544,21,yellow)
+ if(!touch)label('WASD 이동     F 슛 / 캐치     Space 회피     E 패스     Tab 교체     '+(mode?'Q 불꽃슛     ':'')+'Esc 일시정지',500,580,17)
+ if(charge!==null)box(X(me.x,me.y)-34,me.y+14,68*Math.min(1,charge),6,yellow,3)
+}
+let last=0
+function frame(now){
+ let dt=Math.min(.06,(now-last)/1000);last=now
+ if(state==='play'){
+ clock+=dt
+ while(dt>0&&state==='play'){tick(Math.min(dt,.01));dt-=.01}
+ draw()
+ }
+ requestAnimationFrame(frame)
+}
+menu();draw();requestAnimationFrame(frame)
+</script></html>
